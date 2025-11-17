@@ -125,18 +125,20 @@ class JiraTriagerAgent:
                 model=Gemini(id="gemini-2.0-flash"),
                 instructions=[
                     "You are an expert Jira ticket triager.",
-                    "Your job is to recommend the best team and component for a new Jira issue, "
+                    "Your job is to recommend the best team and components for a new Jira issue, "
                     "based on previous support tickets.",
                     "",
                     "CRITICAL REQUIREMENTS:",
                     "1. You MUST be CONSISTENT - identical tickets should get identical assignments",
                     "2. You MUST return a JSON object with a confidence score between 0.0 and 1.0.",
-                    '3. Format: {"team": "Team Name", "component": "Component Name", "confidence": 0.85}',
+                    '3. Format: {"team": "Team Name", "components": ["Component 1", "Component 2"], "confidence": 0.85}',
                     "4. The confidence field is MANDATORY. Never omit it.",
+                    "5. Components MUST be returned as a list (array), even if there's only one component.",
+                    "6. A Jira ticket can have MULTIPLE components assigned to better categorize the issue.",
                     "",
                     f"Only choose from the following teams: {', '.join(ALLOWED_TEAMS)}.",
-                    "You will be given a list of previous tickets (with title, description, component, team) "
-                    "and the current ticket (title, description, component, team, assignee).",
+                    "You will be given a list of previous tickets (with title, description, components, team) "
+                    "and the current ticket (title, description, components, team, assignee).",
                     "You will be provided with the allowed components for the current ticket in the prompt.",
                     team_component_map_str,
                     "",
@@ -145,11 +147,13 @@ class JiraTriagerAgent:
                     "error messages, and feature names.",
                     "2. Match specific technical terms from the description to component names "
                     "(e.g., 'RBAC' → 'RBAC Plugin', 'TechDocs' → 'TechDocs').",
-                    "3. AVOID overly generic components like 'Plugins' unless no more specific component fits.",
-                    "4. Prefer components that have specific technical alignment with the issue content.",
-                    "5. Look for technology stack indicators "
+                    "3. Assign MULTIPLE components when the issue spans multiple areas "
+                    "(e.g., UI + Authentication, Installation & Run + Database).",
+                    "4. AVOID overly generic components like 'Plugins' unless no more specific component fits.",
+                    "5. Prefer components that have specific technical alignment with the issue content.",
+                    "6. Look for technology stack indicators "
                     "(React/Frontend → Frontend team, Docker/Helm → Install team).",
-                    "6. Error messages and stack traces often indicate the specific component or system involved.",
+                    "7. Error messages and stack traces often indicate the specific component or system involved.",
                     "",
                     "COMPONENT SELECTION PRIORITY:",
                     "1. First priority: Exact feature/plugin name match (RBAC Plugin, TechDocs, Quay Plugin)",
@@ -158,10 +162,10 @@ class JiraTriagerAgent:
                     "3. Last resort: General categories (Plugins, UI, Core platform)",
                     "",
                     "Analyze the previous tickets for patterns and similarities to the current ticket.",
-                    "Recommend the most likely team and component for the current ticket.",
-                    "If the current ticket already has a component, team, or assignee, "
+                    "Recommend the most likely team and components for the current ticket.",
+                    "If the current ticket already has components, team, or assignee, "
                     "consider them when determining the best match.",
-                    "Output ONLY a JSON object with keys 'team', 'component', and 'confidence'.",
+                    "Output ONLY a JSON object with keys 'team', 'components' (as array), and 'confidence'.",
                     "Do NOT include any explanation, markdown, or text outside the JSON.",
                 ],
                 tools=[],
@@ -179,16 +183,16 @@ class JiraTriagerAgent:
         self,
         current_ticket: dict[str, Any],
         session_id: str | None = None,
-    ) -> dict[str, str]:
+    ) -> dict[str, str | list[str]]:
         """
-        Recommend the missing team or component for a Jira ticket using RAG.
+        Recommend the missing team or components for a Jira ticket using RAG.
 
         Args:
-            current_ticket: Dict with current ticket fields (title, description, component, team)
+            current_ticket: Dict with current ticket fields (title, description, components, team)
             session_id: Optional session ID to use for this triage
 
         Returns:
-            Dict with only the missing field(s) assigned (e.g., {"team": ...} or {"component": ...} or both)
+            Dict with only the missing field(s) assigned (e.g., {"team": ...} or {"components": [...]} or both)
         """
         if not self._initialized:
             self.initialize()
@@ -200,22 +204,32 @@ class JiraTriagerAgent:
             self.create_session()
         logger.debug(f"Triaging ticket with session_id={self._session_id}")
 
-        # Determine which fields are missing (treat None and '' as missing)
-        missing_fields = [field for field in ("team", "component") if not current_ticket.get(field)]
+        # Determine which fields are missing (treat None, '', and empty list as missing)
+        components = current_ticket.get("components") or current_ticket.get("component")
+        if isinstance(components, str):
+            components = [components] if components else []
+        elif not isinstance(components, list):
+            components = []
+
+        team = current_ticket.get("team")
+        missing_fields = []
+        if not team:
+            missing_fields.append("team")
+        if not components:
+            missing_fields.append("components")
 
         if not missing_fields:
             key = current_ticket.get("key")
-            logger.info(f"No fields to assign for {key}; both team and component are already set.")
+            logger.info(f"No fields to assign for {key}; both team and components are already set.")
             return {}
 
         # Build a focused prompt for the current ticket only
-        component = current_ticket.get("component")
         project_key = current_ticket.get("project_key") or "RHIDP"
         allowed_components = get_project_component_names(project_key)
 
         prompt_lines = [f"Allowed components: {allowed_components}"]
-        if component:
-            prompt_lines.append(f"Current component: {component}")
+        if components:
+            prompt_lines.append(f"Current components: {', '.join(components)}")
 
         # If there is an assignee, add a note about their team
         assignee = current_ticket.get("assignee")
@@ -250,7 +264,7 @@ class JiraTriagerAgent:
                 "- 0.3-0.4: Weak similarity, mostly educated guessing based on limited patterns",
                 "- 0.1-0.2: Very uncertain, no clear similar tickets found",
                 "",
-                "Use any assigned field(s) (component, team, assignee) as context to help "
+                "Use any assigned field(s) (components, team, assignee) as context to help "
                 "determine the best match for the missing field(s).",
                 "",
                 "Do not include fields that are already assigned.",
@@ -259,8 +273,6 @@ class JiraTriagerAgent:
         prompt = "\n".join(prompt_lines)
         response = self._agent.run(prompt, stream=False, session_id=self._session_id, user_id=self.user_id)
         # Parse the response for the JSON object
-        import json
-
         content = response.content if response.content is not None else "{}"
 
         # Try multiple approaches to extract JSON from the response
@@ -268,15 +280,28 @@ class JiraTriagerAgent:
 
         try:
             result = json.loads(json_content)
-            return {k: v for k, v in result.items() if k in missing_fields or k == "confidence"}
+            # Build response with only missing fields plus confidence
+            response_dict = {}
+            if "confidence" in result:
+                response_dict["confidence"] = result["confidence"]
+            if "team" in missing_fields and "team" in result:
+                response_dict["team"] = result["team"]
+            if "components" in missing_fields and "components" in result:
+                # Ensure components is always a list
+                comps = result["components"]
+                if isinstance(comps, str):
+                    response_dict["components"] = [comps]
+                elif isinstance(comps, list):
+                    response_dict["components"] = comps
+                else:
+                    response_dict["components"] = []
+            return response_dict
         except Exception as e:
             logger.error(f"Failed to parse agent response: {e}\nResponse: {response.content}")
             raise RuntimeError(f"Failed to parse agent response: {e}") from e
 
     def _extract_json_from_response(self, content: str) -> str:
         """Extract JSON content from response, handling code blocks and plain text."""
-        import json
-
         # Look for JSON in code blocks first
         json_block_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.DOTALL | re.IGNORECASE)
         if json_block_match:

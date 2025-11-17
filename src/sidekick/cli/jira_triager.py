@@ -135,6 +135,13 @@ def triage(
             for k, v in result.items():
                 if k == "confidence":
                     lines.append(f"[bold yellow]Confidence:[/bold yellow] [bold white]{v:.2f}[/bold white]")
+                elif k == "components":
+                    # Handle components as list
+                    if isinstance(v, list):
+                        components_str = ", ".join(v)
+                    else:
+                        components_str = str(v)
+                    lines.append(f"[bold magenta]Components:[/bold magenta] [bold white]{components_str}[/bold white]")
                 else:
                     lines.append(f"[bold magenta]{k.capitalize()}:[/bold magenta] [bold white]{v}[/bold white]")
 
@@ -143,7 +150,8 @@ def triage(
 
     else:
         jira = _get_jira_client()
-        issues = jira.search_issues(JIRA_FILTER, maxResults=100)
+        jql_filter = os.getenv("JIRA_TRIAGER_FILTER") or JIRA_FILTER
+        issues = jira.search_issues(jql_filter, maxResults=100)
         table = Table(title="Jira Triager Results")
         table.add_column("Issue Key", style="cyan", no_wrap=True)
         table.add_column("Team Assignment", style="magenta")
@@ -166,19 +174,30 @@ def triage(
                 if current_ticket.get("team")
                 else ""
             )
+
+            # Handle components as list
+            components_result = result.get("components", [])
+            if isinstance(components_result, str):
+                components_result = [components_result]
+            components_current = current_ticket.get("components") or current_ticket.get("component")
+            if isinstance(components_current, str):
+                components_current = [components_current] if components_current else []
+            elif not isinstance(components_current, list):
+                components_current = []
+
             component_display = (
-                result.get("component", "")
-                if result.get("component")
+                ", ".join(components_result)
+                if components_result
                 else "[dim]Assigned[/dim]"
-                if current_ticket.get("component")
+                if components_current
                 else ""
             )
 
             # Format confidence score
             confidence = result.get("confidence", 0.0)
-            if result.get("team") or result.get("component"):  # Only show confidence if there are recommendations
+            if result.get("team") or result.get("components"):  # Only show confidence if there are recommendations
                 confidence_display = f"{confidence:.2f}"
-            elif current_ticket.get("team") and current_ticket.get("component"):
+            elif current_ticket.get("team") and components_current:
                 confidence_display = "[dim]N/A[/dim]"  # Both fields already assigned
             else:
                 confidence_display = ""  # Empty fields, no recommendations
@@ -196,7 +215,8 @@ def review() -> None:
     jira_knowledge_manager = JiraKnowledgeManager()
     agent = JiraTriagerAgent(jira_knowledge_manager=jira_knowledge_manager)
 
-    issues = jira.search_issues(JIRA_FILTER, maxResults=20)
+    jql_filter = os.getenv("JIRA_TRIAGER_FILTER") or JIRA_FILTER
+    issues = jira.search_issues(jql_filter, maxResults=20)
     console.print(f"Processing {len(issues)} issues...\n")
     jira_base_url = os.getenv("JIRA_URL", "").rstrip("/")
 
@@ -224,10 +244,17 @@ def review() -> None:
                 return ", ".join(str(x) for x in v)
             return str(v)
 
+        # Handle components as list
+        components_current = current_ticket.get("components") or current_ticket.get("component")
+        if isinstance(components_current, str):
+            components_current = [components_current] if components_current else []
+        elif not isinstance(components_current, list):
+            components_current = []
+
         team_assigned = _display_val(current_ticket.get("team"))
-        comp_assigned = _display_val(current_ticket.get("component"))
+        comp_assigned = _display_val(components_current)
         team_pred = _display_val(result.get("team"))
-        comp_pred = _display_val(result.get("component"))
+        comp_pred = _display_val(result.get("components"))
 
         # Existing assignments (separate section)
         if team_assigned or comp_assigned:
@@ -275,7 +302,7 @@ def review() -> None:
                 continue
             if choice == "y":
                 approved_changes.append(
-                    {"key": issue.key, "team": result.get("team"), "component": result.get("component")}
+                    {"key": issue.key, "team": result.get("team"), "components": result.get("components")}
                 )
                 console.print("✅ Approved. Moving to next issue...")
                 break
@@ -300,13 +327,17 @@ def review() -> None:
     for idx, change in enumerate(approved_changes, start=1):
         console.print(f"{idx}. {change['key']}:")
         team_val = change.get("team")
-        component_val = change.get("component")
+        components_val = change.get("components")
         printed = False
         if team_val:
             console.print(f"   - Set Team -> {team_val}")
             printed = True
-        if component_val:
-            console.print(f"   - Set Component -> {component_val}")
+        if components_val:
+            if isinstance(components_val, list):
+                components_str = ", ".join(components_val)
+            else:
+                components_str = str(components_val)
+            console.print(f"   - Set Components -> {components_str}")
             printed = True
         if not printed:
             # If both values are None/empty (already assigned or no prediction), don't print set lines
@@ -320,13 +351,18 @@ def review() -> None:
     console.print("\nApplying changes...")
     for idx, change in enumerate(approved_changes, start=1):
         try:
+            res = None
             if change["team"]:
                 res = set_issue_field(change["key"], TEAM_CUSTOM_FIELD_KEY, change["team"])
-            if change["component"]:
-                res = set_issue_field(change["key"], "components", [change["component"]])
-            if res.get("updated"):
+            if change["components"]:
+                # Ensure components is a list
+                components_to_set = change["components"]
+                if isinstance(components_to_set, str):
+                    components_to_set = [components_to_set]
+                res = set_issue_field(change["key"], "components", components_to_set)
+            if res and res.get("updated"):
                 console.print(f"[{idx}/{len(approved_changes)}] ✅ Successfully updated {change['key']}")
-            else:
+            elif res:
                 console.print(
                     f"[{idx}/{len(approved_changes)}] ❌ Failed to update {change['key']}: {res.get('message')}"
                 )

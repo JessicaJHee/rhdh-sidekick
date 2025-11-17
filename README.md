@@ -674,9 +674,13 @@ This tool uses a Retrieval-Augmented Generation (RAG) workflow: it leverages a l
 > Note: Values for the following variables are maintained in a private GitLab repository (internal). See [Jira Triager knowledge repo](https://gitlab.cee.redhat.com/jhe/rhdh-jira-triager-knowledge/-/blob/2698c1094ef0b4a67c3d8a6e01a5c1dcb9df08fd/.env).
 
  - **ALLOWED_TEAMS**: JSON array of allowed team names
- - **COMPONENT_TEAM_MAP**: JSON map of team → allowed components
+ - **COMPONENT_TEAM_MAP**: JSON map of team → allowed components (components can belong to multiple teams)
  - **TEAM_ID_MAP**: JSON map of team → Jira Team ID (for field updates)
  - **TEAM_ASSIGNEE_MAP**: JSON map of team → known assignees
+
+**Optional Environment variables:**
+
+- **JIRA_TRIAGER_FILTER**: JQL to select issues for triage/review. If not set, a built-in filter is used.
 
 
 ### 1. Extract Jira Data for RAG-Powered Triage
@@ -750,9 +754,10 @@ uv run sidekick jira-triager review
 
 **What it does:**
 - Loads issues from a pre-configured Jira filter
+- The default filter can be overridden via the environment variable `JIRA_TRIAGER_FILTER`
 - Displays a confidence score for the recommendation
-- Lets you approve each change one-by-one
-- Presents a final summary and asks for confirmation before applying updates to Jira
+- Lets you approve and queue each change one-by-one
+- Presents a final summary and asks for final confirmation before applying updates to Jira
 
 **Interactive options:**
 - **Y**: Apply recommendation for this issue (queued for update)
@@ -764,7 +769,6 @@ uv run sidekick jira-triager review
 ---
 
 ### Future Improvements
-- Consider assigning multiple related components
 - Consider the assignment of parent Jira
 - Consider: For ArgoCD (not Roadie), Tekton and Quay plugins RHDHBugs should go to RHTAPBugs and engage the RHTAP UI team.
 - Dynamically pull the `ALLOWED_TEAMS`,`COMPONENT_TEAM_MAP`, `TEAM_ID_MAP`, and `TEAM_ASSIGNEE_MAP` from a single source of truth document or spreadsheet.

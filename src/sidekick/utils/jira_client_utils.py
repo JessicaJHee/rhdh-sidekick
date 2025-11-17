@@ -42,9 +42,9 @@ def get_jira_triager_fields(
     """
     Fetch a Jira issue and return a simple "current_ticket" dict.
 
-    Returns keys: key, title, description, component, team, assignee, project_key.
-    CLI-provided overrides (if not None) take precedence over fetched values. For
-    components, the first component is used.
+    Returns keys: key, title, description, components (list), team, assignee, project_key.
+    CLI-provided overrides (if not None) take precedence over fetched values.
+    Note: The 'component' parameter is deprecated but still supported for backward compatibility.
     """
     jira = _get_jira_client()
     try:
@@ -65,18 +65,22 @@ def get_jira_triager_fields(
         "project_key": getattr(getattr(fields, "project", None), "key", None),
     }
 
-    def get_field(cli_value, fetched_value, is_list: bool = False):
+    def get_field(cli_value, fetched_value):
         if cli_value is not None:
             return cli_value if cli_value.strip() else None
-        if is_list:
-            return (fetched_value or [""])[0]
         return fetched_value
+
+    # Handle component override (backward compatibility)
+    components_value = fetched.get("components", [])
+    if component is not None:
+        # CLI provided component override
+        components_value = [component] if component.strip() else []
 
     current_ticket = {
         "key": issue_id,
         "title": get_field(title, fetched.get("title", "")),
         "description": get_field(description, fetched.get("description", "")),
-        "component": get_field(component, fetched.get("components"), is_list=True),
+        "components": components_value,
         "team": get_field(team, fetched.get("team", "")),
         "assignee": get_field(assignee, fetched.get("assignee", "")),
         "project_key": get_field(project_key, fetched.get("project_key", "")),
@@ -105,8 +109,6 @@ def fetch_and_transform_issues(
         num_issues: Total number of issues to return per project (default 50)
         output_file: File to write the transformed data to
     """
-    import json
-
     jira = _get_jira_client()
     start_at = 0
     transformed_data: list[dict[str, str]] = []
@@ -126,8 +128,9 @@ def fetch_and_transform_issues(
         for issue in issues:
             fields = issue.fields
             title = getattr(fields, "summary", "")
-            components = getattr(fields, "components", [])
-            component = components[0].name if components else ""
+            components_objs = getattr(fields, "components", [])
+            # Store ALL components as a list, not just the first one
+            components = [comp.name for comp in components_objs] if components_objs else []
             team_field = getattr(fields, "customfield_12313240", None)
             if team_field is not None and hasattr(team_field, "name"):
                 team = team_field.name
@@ -140,7 +143,7 @@ def fetch_and_transform_issues(
             description = clean_jira_description(getattr(fields, "description", ""))
             key = issue.key
             transformed_data.append(
-                {"title": title, "key": key, "component": component, "description": description, "team": team}
+                {"title": title, "key": key, "components": components, "description": description, "team": team}
             )
             if len(transformed_data) >= num_issues:
                 break
