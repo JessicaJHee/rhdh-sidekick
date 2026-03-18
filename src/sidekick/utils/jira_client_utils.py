@@ -60,7 +60,7 @@ def get_jira_triager_fields(
         "components": [comp.name for comp in getattr(fields, "components", [])]
         if getattr(fields, "components", None)
         else [],
-        "team": getattr(getattr(fields, "customfield_12313240", None), "name", None),
+        "team": getattr(getattr(fields, "customfield_10001", None), "name", None),
         "assignee": fields.assignee.displayName if getattr(fields, "assignee", None) else None,
         "project_key": getattr(getattr(fields, "project", None), "key", None),
     }
@@ -118,7 +118,7 @@ def fetch_and_transform_issues(
         remaining = num_issues - len(transformed_data)
         this_batch = min(batch_size, remaining)
         issues = jira.search_issues(
-            jql, startAt=start_at, maxResults=this_batch, fields="summary,components,customfield_12313240,description"
+            jql, startAt=start_at, maxResults=this_batch, fields="summary,components,customfield_10001,description"
         )
         if total is None:
             total = issues.total
@@ -128,7 +128,7 @@ def fetch_and_transform_issues(
             title = getattr(fields, "summary", "")
             components = getattr(fields, "components", [])
             component = components[0].name if components else ""
-            team_field = getattr(fields, "customfield_12313240", None)
+            team_field = getattr(fields, "customfield_10001", None)
             if team_field is not None and hasattr(team_field, "name"):
                 team = team_field.name
             elif isinstance(team_field, dict) and "name" in team_field:
@@ -155,7 +155,7 @@ def fetch_and_transform_issues(
     logger.info(f"Wrote {len(transformed_data)} issues to {output_file}")
 
 
-TEAM_CUSTOM_FIELD_KEY = "customfield_12313240"
+TEAM_CUSTOM_FIELD_KEY = "customfield_10001"
 
 
 def set_issue_field(issue_key: str, field_key: str, field_value: str | list[str]) -> dict:
